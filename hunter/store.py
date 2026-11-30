@@ -25,6 +25,11 @@ class Store:
             f"CREATE TABLE IF NOT EXISTS companies (domain TEXT PRIMARY KEY, {columns}, "
             "exported INTEGER DEFAULT 0)"
         )
+        # Databases made by older versions lack newer fields: add them.
+        have = {row[1] for row in self.db.execute("PRAGMA table_info(companies)")}
+        for f in fields(Company):
+            if f.name not in have:
+                self.db.execute(f"ALTER TABLE companies ADD COLUMN {f.name} TEXT")
         # Domains we looked at but rejected (not a startup, wrong city...),
         # so the bot doesn't spend money checking them again next time.
         self.db.execute(
@@ -69,7 +74,8 @@ class Store:
         ).fetchall()
         companies = []
         for row in rows:
-            data = dict(zip(names, row))
+            # Fields added after a row was saved are empty (NULL) for that row.
+            data = {k: "" if v is None else v for k, v in zip(names, row)}
             for key in LIST_FIELDS:
                 data[key] = json.loads(data[key] or "[]")
             data["fit_score"] = int(data["fit_score"] or 0)
