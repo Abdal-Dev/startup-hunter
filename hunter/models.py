@@ -31,6 +31,7 @@ class Company:
     what_they_build: str = ""
     stage: str = ""
     team_size: str = ""
+    remote: str = ""                         # "yes" if they offer remote work, else "not stated"
     tech_stack: list[str] = field(default_factory=list)
     founders: list[str] = field(default_factory=list)
     contact_email: str = ""
