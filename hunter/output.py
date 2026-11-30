@@ -9,7 +9,7 @@ from .models import Company
 
 HEADERS = [
     "Status", "Fit (0-10)", "Company", "Website", "What they build", "Stage",
-    "Team size", "Tech stack", "Founders", "Contact email", "Why it fits",
+    "Team size", "Remote", "Tech stack", "Founders", "Contact email", "Why it fits",
     "Email subject", "Email draft", "Found via", "Source page", "Found on",
 ]
 
@@ -18,25 +18,34 @@ HEADERS = [
 # New rows start with these values; the bot never changes them after that.
 TRACKING_COLUMNS = {"Email sent": "Not sent", "LinkedIn message": "Not sent"}
 SHEET_HEADERS = HEADERS + list(TRACKING_COLUMNS)
+# Columns added in later versions. Sheets and CSV files made earlier don't have
+# them, so they're filled in where they exist and quietly skipped otherwise.
+NEWER_COLUMNS = {"Remote"}
 
 
 def to_row(c: Company) -> list[str]:
     return [
         c.status, str(c.fit_score), c.name, c.website, c.what_they_build, c.stage,
-        c.team_size, ", ".join(c.tech_stack), ", ".join(c.founders), c.contact_email,
+        c.team_size, c.remote, ", ".join(c.tech_stack), ", ".join(c.founders), c.contact_email,
         c.fit_reason, c.email_subject, c.email_body, c.hint or c.source,
         c.source_url, c.found_on,
     ]
 
 
 def write_csv(path: str, companies: list[Company]):
+    """Append rows. A file from an older version keeps its own columns."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    new_file = not os.path.exists(path)
+    header = []
+    if os.path.exists(path):
+        with open(path, newline="", encoding="utf-8") as f:
+            header = next(csv.reader(f), [])
     with open(path, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        if new_file:
+        if not header:
             writer.writerow(HEADERS)
-        writer.writerows(to_row(c) for c in companies)
+            writer.writerows(to_row(c) for c in companies)
+        else:
+            writer.writerows(sheet_rows(header, companies)[0])
 
 
 def sheet_rows(header: list[str], companies: list[Company]) -> tuple[list[list[str]], list[str]]:
@@ -49,8 +58,10 @@ def sheet_rows(header: list[str], companies: list[Company]) -> tuple[list[list[s
     """
     where = {name.strip().lower(): i for i, name in enumerate(header) if name.strip()}
     ours = [(i, where.get(name.lower())) for i, name in enumerate(SHEET_HEADERS)]
-    # Tracking columns are optional: if you deleted one, that's fine.
-    missing = [SHEET_HEADERS[i] for i, col in ours if col is None and i < len(HEADERS)]
+    # Tracking columns and newer columns are optional: if you deleted one, or the
+    # sheet is older than the column, that's fine.
+    missing = [SHEET_HEADERS[i] for i, col in ours
+               if col is None and i < len(HEADERS) and SHEET_HEADERS[i] not in NEWER_COLUMNS]
     width = max((col for _, col in ours if col is not None), default=-1) + 1
     rows = []
     for company in companies:
