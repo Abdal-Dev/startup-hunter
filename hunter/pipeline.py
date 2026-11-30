@@ -44,7 +44,17 @@ class Pipeline:
         self.profile = profile
         self.log = log
         self.region = config.get("region") or ", ".join(config["location_keywords"][:3])
-        self.keywords = [k.lower() for k in config["location_keywords"]]
+        self.country = config.get("country", "")
+        # remote: "no" (only the search area), "also" (plus remote-friendly
+        # startups anywhere in the country) or "only" (remote-friendly ones only).
+        self.remote = config.get("remote", "no")
+        self.area = config.get("search_area", "city")
+        area_words = [k.lower() for k in config["location_keywords"]]
+        # A remote-friendly company may be anywhere in the country, so its website
+        # only has to mention the country. Whether it really offers remote work is
+        # judged when it's scored.
+        country_words = [k.lower() for k in config.get("country_keywords") or []]
+        self.keywords = area_words + (country_words if self.remote != "no" else [])
         # Agent mode: no API key. Companies are collected and read for free, then
         # left for a coding assistant to score (see hunter/agent.py).
         self.agent_mode = agent_mode
@@ -52,9 +62,19 @@ class Pipeline:
         self.pages_for_agent = []  # article URLs the assistant can mine for startups
 
     # ------------------------------------------------------------ step 1: leads
+    def job_matches(self, job: dict) -> bool:
+        """Is this job board ad in the search area, or remote when that's wanted?"""
+        remote = bool(job.get("remote"))
+        if self.remote == "only":
+            return remote
+        if self.area == "country":  # the job board only lists jobs in Germany
+            return True
+        location = (job.get("location") or "").lower()
+        in_area = any(k.lower() in location for k in self.cfg["location_keywords"])
+        return in_area or (remote and self.remote == "also")
+
     def leads_from_job_board(self) -> list[Lead]:
         leads = []
-        keywords = [k.lower() for k in self.cfg["location_keywords"]]
         for page in range(1, self.cfg.get("job_board_pages", 3) + 1):
             data = self.http.get_json(JOB_BOARD_URL.format(page=page))
             if data is None and page == 1:
@@ -62,12 +82,13 @@ class Pipeline:
             if not data or not data.get("data"):
                 break
             for job in data["data"]:
-                if any(k in (job.get("location") or "").lower() for k in keywords):
+                if self.job_matches(job):
                     leads.append(Lead(
                         name=job.get("company_name", "").strip(),
                         source="job board",
                         source_url=job.get("url", ""),
-                        hint=f"Hiring: {job.get('title', '')}",
+                        hint=f"Hiring: {job.get('title', '')}"
+                             + (" (remote)" if job.get("remote") else ""),
                     ))
         self.log(f"  job board: {len(leads)} jobs in the region")
         return leads
@@ -100,7 +121,8 @@ class Pipeline:
             if not html:
                 continue
             try:
-                found = self.llm.extract_startups(html_to_text(html), url, self.region)
+                found = self.llm.extract_startups(html_to_text(html), url, self.region,
+                                                  self.remote, self.country)
             except Exception as error:
                 self.log(f"  ! could not read {url}: {error}")
                 continue
@@ -166,15 +188,24 @@ class Pipeline:
         leads += self.leads_from_pages()
 
         self.log("2/4 Checking companies")
-        new, seen_names = [], set()
+        new, seen_names, checked = [], set(), 0
+        # A whole country (or remote jobs) can mean hundreds of leads; each one
+        # costs a search and a few slow page visits, so stop after a limit.
+        max_checks = self.cfg.get("max_leads_to_check_per_run", 100)
         for lead in leads:
             if len(new) >= self.cfg["max_new_companies_per_run"]:
                 self.log("  reached max_new_companies_per_run, stopping")
+                break
+            if checked >= max_checks:
+                self.log("  reached max_leads_to_check_per_run, the rest wait for next time")
                 break
             key = lead.name.lower()
             if not lead.name or key in seen_names:
                 continue
             seen_names.add(key)
+            if self.store.seen(normalize_domain(lead.website)):
+                continue  # known already, costs nothing to skip
+            checked += 1
 
             found = self.examine(lead)
             if not found:
@@ -216,7 +247,8 @@ class Pipeline:
         """Fill in the AI's assessment. Returns False if the company is rejected."""
         try:
             a = self.llm.qualify(company.name, company.website, text,
-                                 company.emails_on_site, self.region, self.profile)
+                                 company.emails_on_site, self.region, self.profile,
+                                 self.remote, self.country)
         except Exception as error:
             self.log(f"  ! could not score {company.name}: {error}")
             return False
@@ -227,9 +259,19 @@ class Pipeline:
 
         Returns False, and remembers the rejection, if it isn't a fit at all.
         """
-        if not (a["is_young_startup"] and a["in_region"] and a["builds_software"]):
-            self.store.reject(company.domain, a.get("fit_reason", "not a fit"))
+        remote = bool(a.get("offers_remote"))
+        if self.remote == "only":
+            place_ok = remote
+        else:
+            place_ok = a["in_region"] or (remote and self.remote == "also")
+        if not (a["is_young_startup"] and place_ok and a["builds_software"]):
+            reason = a.get("fit_reason", "not a fit")
+            if a["is_young_startup"] and a["builds_software"] and not place_ok:
+                reason = ("doesn't offer remote work" if self.remote == "only"
+                          else "not in the search area") + f" ({reason})"
+            self.store.reject(company.domain, reason)
             return False
+        company.remote = "yes" if remote else "not stated"
         company.what_they_build = a["what_they_build"]
         company.stage = a["stage"]
         company.team_size = a["team_size"]
