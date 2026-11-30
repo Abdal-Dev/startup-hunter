@@ -10,7 +10,7 @@ import sys
 import yaml
 
 from .agent import import_results, write_todo
-from .countries import COUNTRIES, apply_location
+from .countries import COUNTRIES, SEARCH_AREAS, apply_location
 from .llm import LLM, PROVIDERS
 from .output import write_csv, write_google_sheet
 from .pipeline import Pipeline
@@ -30,9 +30,15 @@ def load_env():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Find young startups in your city and draft emails.")
+        description="Find young startups in your city, state or country and draft emails.")
     parser.add_argument("--city", help="search this city instead of the one in config.yaml")
-    parser.add_argument("--country", help=f"country of the city: {', '.join(COUNTRIES)}")
+    parser.add_argument("--state", help="search this state/region (sets --area state)")
+    parser.add_argument("--country", help=f"country to search in: {', '.join(COUNTRIES)}")
+    parser.add_argument("--area", choices=SEARCH_AREAS,
+                        help="how wide to search: just the city, a whole state, or the whole country")
+    parser.add_argument("--remote", choices=["false", "true", "only"],
+                        help="false: only the search area; true: also remote-friendly startups "
+                             "anywhere in the country; only: just remote-friendly ones")
     parser.add_argument("--no-ai", action="store_true",
                         help="skip the AI (only job-board leads, no scoring or drafts)")
     parser.add_argument("--no-sheet", action="store_true",
@@ -50,8 +56,19 @@ def main(argv=None):
     if args.city and args.city.strip().lower() != str(cfg.get("city", "")).lower():
         cfg["city"] = args.city
         cfg["nearby"] = []  # the nearby towns in config.yaml belong to the other city
+    if args.city:
+        cfg["search_area"] = "city"
+    if args.state:
+        if args.state.strip().lower() != str(cfg.get("state", "")).lower():
+            cfg["nearby"] = []  # those belong to the other state
+        cfg["state"] = args.state
+        cfg["search_area"] = "state"
     if args.country:
         cfg["country"] = args.country
+    if args.area:
+        cfg["search_area"] = args.area
+    if args.remote:
+        cfg["remote"] = args.remote
     try:
         notes = apply_location(cfg)
     except ValueError as error:
