@@ -46,6 +46,10 @@ QUALIFY_TOOL = {
                 "description": "Young/small startup (not an agency, corporation, university, investor, or news site).",
             },
             "in_region": {"type": "boolean", "description": "Based in or near the target region."},
+            "offers_remote": {
+                "type": "boolean",
+                "description": "The website says they hire remotely or work remote-first or hybrid. False if it doesn't say.",
+            },
             "builds_software": {
                 "type": "boolean",
                 "description": "Builds a software or tech product where a web/backend engineer would help.",
@@ -97,22 +101,39 @@ EMAIL_TOOL = {
 
 # The instructions for each task. Also handed to coding assistants in agent
 # mode (see hunter/agent.py), so both modes follow exactly the same rules.
-def extract_rules(region: str) -> str:
+def where_rule(region: str, remote: str = "no", country: str = "") -> str:
+    """Which companies count, given the search area and the remote setting."""
+    anywhere = f"anywhere in {country}" if country else "anywhere"
+    if remote == "only":
+        return f"startups that offer remote work, based {anywhere}"
+    if remote == "also":
+        return (f"companies based in or near {region}, and startups {anywhere} "
+                "that offer remote work")
+    return f"companies based in or near {region}"
+
+
+def extract_rules(region: str, remote: str = "no", country: str = "") -> str:
     return (
         "You read web pages and list the startups they mention. Only include "
-        f"young companies based in or near {region}. Skip investors, universities, "
+        f"young {where_rule(region, remote, country)}. Skip investors, universities, "
         "public bodies, service agencies, large corporations and news publishers. "
         "If the page is itself a startup's website, include that startup. "
         "Never invent websites."
     )
 
 
-def qualify_rules(region: str) -> str:
-    return (
+def qualify_rules(region: str, remote: str = "no", country: str = "") -> str:
+    text = (
         "You help a job seeker judge whether a company is a good place to ask for a "
         f"part-time engineering role. Target region: {region}. Base every answer on "
-        "the website text only; use 'unknown' or empty values instead of guessing."
+        "the website text only; use 'unknown' or empty values instead of guessing. "
+        "Set offers_remote to true only if the website says they hire remotely or "
+        "work remote-first or hybrid."
     )
+    if remote != "no":
+        text += (f" The job seeker is open to remote work: {where_rule(region, remote, country)} "
+                 "count. in_region still means based in or near the target region.")
+    return text
 
 
 def email_rules(language: str) -> str:
@@ -204,20 +225,21 @@ class LLM:
             raise RuntimeError("The model did not return structured data")
         return json.loads(response.text)
 
-    def extract_startups(self, page_text: str, page_url: str, region: str) -> list[dict]:
+    def extract_startups(self, page_text: str, page_url: str, region: str,
+                         remote: str = "no", country: str = "") -> list[dict]:
         result = self._call_tool(
             self.fast_model,
-            system=extract_rules(region),
+            system=extract_rules(region, remote, country),
             prompt=f"Page: {page_url}\n\n{page_text}",
             tool=EXTRACT_TOOL,
         )
         return result.get("startups", [])
 
     def qualify(self, name: str, website: str, pages_text: str, emails: list[str],
-                region: str, profile: str) -> dict:
+                region: str, profile: str, remote: str = "no", country: str = "") -> dict:
         return self._call_tool(
             self.fast_model,
-            system=qualify_rules(region),
+            system=qualify_rules(region, remote, country),
             prompt=(
                 f"Candidate profile:\n{profile}\n\n"
                 f"Company: {name}\nWebsite: {website}\n"
@@ -244,6 +266,7 @@ def describe(company) -> str:
             "website": company.website,
             "what_they_build": company.what_they_build,
             "stage": company.stage,
+            "offers_remote": company.remote == "yes",
             "tech_stack": company.tech_stack,
             "founders": company.founders,
             "spotted_via": company.hint,
