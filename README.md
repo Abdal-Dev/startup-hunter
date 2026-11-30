@@ -1,6 +1,7 @@
 # Startup Hunter
 
-Finds young startups in and around your city, reads their websites, scores how well
+Finds young startups in your city, your state or your whole country (and, if you
+like, remote-friendly ones), reads their websites, scores how well
 they fit you, and drafts a personal email for the best ones. Everything lands in
 a Google Sheet (and a CSV file). **It never sends emails.** You review and send
 them yourself.
@@ -18,8 +19,9 @@ and agent mode otherwise. You can switch any time.
 
 ## Countries covered
 
-You pick one country and a city in `config.yaml` (setup step 4). The bot searches
-in English plus the country's own language:
+You pick one country in `config.yaml`, and then a city, a state or the whole
+country (setup step 4). The bot searches in English plus the country's own
+language:
 
 - Austria (German)
 - Belgium (Dutch and French)
@@ -39,18 +41,19 @@ in English plus the country's own language:
 - Switzerland (German and French)
 - United Kingdom (English)
 
-Any city in these countries works. Adding a country takes one entry in
+Any city or state in these countries works. Adding a country takes one entry in
 `hunter/countries.py`.
 
 ## What one run does
 
 1. **Collects leads** from web searches in English and your country's language
-   (articles and lists about startups in your city), plus a free job board in
-   Germany.
+   (articles and lists about startups in your city, state or country), plus a
+   free job board in Germany.
 2. **Finds each company's website** and reads its homepage plus its legal notice
    (Impressum, mentions légales...) and contact pages, where companies publish a
    contact email.
-3. **Skips** anything outside the region, already seen, or not a startup. Rejected
+3. **Skips** anything outside your search area (unless it offers remote work and
+   you asked for that), already seen, or not a startup. Rejected
    sites are remembered, so they never cost money again.
 4. **Scores fit (0–10)** with the AI and **drafts an email** for every company that
    scores 6 or more and has a contact email on its own website.
@@ -119,26 +122,68 @@ provider. You only need a key for that one.
 
 Treat the key like a password. `.gitignore` already keeps `.env` out of Git.
 
-### 4. Your city and country
+### 4. Where to look: city, state or whole country
 
-Open `config.yaml` and set where to look:
+Open `config.yaml` and pick a country, then how wide to search with
+`search_area`.
+
+**One city** (the default):
 
 ```yaml
 country: France
+search_area: city
 city: Lyon
 nearby: ["Villeurbanne", "Auvergne-Rhône-Alpes"]   # optional
 ```
 
-The country must be one of the [countries covered](#countries-covered); the
-English name or a short form like `fr`, `de` or `uk` works. The bot searches in English and in the country's language, and
-only keeps companies whose website mentions your city or a `nearby` place. Add
-local spellings to `nearby` if they differ (e.g. `München` for Munich). The job
-board only covers Germany and is skipped elsewhere.
+**A whole state or region:**
 
-To try another city once, without editing the file:
+```yaml
+country: Germany
+search_area: state
+state: Bayern
+nearby: ["Bavaria", "München", "Munich", "Nürnberg", "Augsburg", "Regensburg"]
+```
+
+Company websites usually name their city, not their state, so list the state's
+other name and its main cities in `nearby`.
+
+**The whole country:**
+
+```yaml
+country: Netherlands
+search_area: country
+```
+
+The country must be one of the [countries covered](#countries-covered); the
+English name or a short form like `fr`, `de` or `uk` works. The bot searches in
+English and in the country's language, and only keeps companies whose website
+mentions your city, state or country (or a `nearby` place). Add local spellings to
+`nearby` if they differ (e.g. `München` for Munich). The job board only covers
+Germany and is skipped elsewhere.
+
+**Remote work.** Set `remote` to say whether remote jobs count:
+
+```yaml
+remote: false   # only companies in your search area (default)
+remote: true    # also startups anywhere in the country that offer remote work
+remote: only    # only startups that offer remote work, anywhere in the country
+```
+
+"Offers remote work" means the company's own website says they hire remotely or
+work remote-first or hybrid. Every company gets a **Remote** column in the sheet:
+`yes` when the site says so, `not stated` otherwise.
+
+A whole state or country, or remote jobs, can bring hundreds of leads. The bot
+checks at most `max_leads_to_check_per_run` (100) unknown companies per run and
+picks up the rest next time, so each run stays polite and reasonably quick.
+
+To try something else once, without editing the file:
 
 ```bash
 python hunt.py --agent --city Utrecht --country nl
+python hunt.py --agent --state Bayern
+python hunt.py --agent --area country --remote true
 ```
 
 ### 5. Your profile (what the emails say about you)
@@ -183,6 +228,10 @@ machine and are never committed. Only the blank template is shared.
    `iam.gserviceaccount.com`) as **Editor**.
 
 The next run fills the sheet, including everything found before you set it up.
+
+**Remote column.** Sheets made by an older version don't have the **Remote**
+column. That's fine: the bot just skips it. To get it, add a column with the
+header `Remote` anywhere in the sheet; new rows will fill it.
 
 **Tracking columns.** Besides the bot's columns, a new sheet gets **Email sent**
 and **LinkedIn message**, and every new row starts with `Not sent` in both. Update
@@ -252,15 +301,19 @@ your city, and later runs pick up the new ones.
 | `python hunt.py --agent` | Agent mode, even if an API key is set |
 | `python hunt.py --import-review` | Agent mode: save the results your assistant wrote |
 | `python hunt.py --city Lyon --country France` | Search another city this time |
+| `python hunt.py --state Bayern` | Search a whole state this time |
+| `python hunt.py --area country` | Search the whole country this time (`--area city` or `state` work too) |
+| `python hunt.py --remote true` | Also keep remote-friendly startups anywhere in the country (`only` or `false` work too) |
 | `python hunt.py --no-ai` | Job board only, no AI at all |
 | `python hunt.py --no-sheet` | Write only the CSV file |
 
 ## Customizing (no code needed)
 
-- **`config.yaml`**: country, city and nearby towns, extra search phrases, how many companies per run, the minimum
+- **`config.yaml`**: country, search area (city, state or whole country), city,
+  state and nearby towns, remote work, extra search phrases, how many companies per run, the minimum
   fit score for a draft, the email language, `ai_mode` (auto, api or agent),
   and which AI provider and models to use in API mode.
-  `seed_pages` lets you add any page that lists startups in your city.
+  `seed_pages` lets you add any page that lists startups in your area.
 - **`profile.md`**: the facts the emails are built from (create it from
   `profile.example.md`, see setup step 5). Keep it current. The drafts only use
   what's written there, and they never name your past clients. It's private:
@@ -317,7 +370,14 @@ The bot is built to behave like a polite visitor, so sites have no reason to blo
   [countries covered](#countries-covered) (English name, or a short form like
   `de`, `fr`, `uk`).
 - **Companies rejected as "no sign of the region"**: their site doesn't mention
-  your city. Add local spellings or nearby towns to `nearby` in `config.yaml`.
+  your city or state. Add local spellings or nearby towns to `nearby` in
+  `config.yaml`. For a whole state, add its main cities.
+- **`search_area is state, so set state:`**: add `state: ...` to `config.yaml`
+  (or pass `--state`).
+- **`remote: ... isn't valid`**: use `false`, `true` or `only`.
+- **`reached max_leads_to_check_per_run`**: normal for a big search area. The
+  remaining companies are checked on the next run, or raise the number in
+  `config.yaml`.
 - **Google Sheet error `SpreadsheetNotFound`**: the sheet name must match
   `google_sheet_name` exactly, and the sheet must be shared with the service
   account email.
