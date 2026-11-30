@@ -70,7 +70,7 @@ the bot call the paid API instead.
 
 Read `profile.md` and `data/review/todo.json`. The `instructions` block in
 `todo.json` has the exact rules: `scoring`, `email_drafts`,
-`finding_startups_on_pages`, `min_fit_score_for_email`, `region` and
+`finding_startups_on_pages`, `min_fit_score_for_email`, `region`, `remote` and
 `results_file_schema`. Follow them as written.
 
 **Companies** (`todo.json` → `companies`): for each one, judge it from
@@ -107,8 +107,14 @@ least `min_fit_score_for_email` and there is a `contact_email`. Follow
 - Go slowly: one request at a time, a few seconds between pages (at least 5
   seconds between pages of the same site), and at most about 4 pages per company website.
 - Only public pages: no logins, forms or paywalls.
-- The search area is in `instructions.region`. A company only counts if it's based
-  there; the import also checks that its website mentions the city or a nearby place.
+- The search area is in `instructions.region` (a city, a state or a whole country).
+  A company only counts if it's based there; the import also checks that its
+  website mentions the area or a nearby place.
+- `instructions.remote` says whether remote work counts: `no` (only the search
+  area), `also` (plus startups anywhere in the country that offer remote work) or
+  `only` (only those). Set `offers_remote` to true only when the company's own
+  website says they hire remotely or work remote-first or hybrid; keep `in_region`
+  meaning "based in the search area". The import applies the rule.
 
 ## 4. Save
 
