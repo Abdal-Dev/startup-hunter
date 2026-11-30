@@ -4,12 +4,13 @@ import csv
 import json
 import os
 import tempfile
+import sqlite3
 import time
 import unittest
 import unittest.mock
 
 from hunter.agent import import_results, write_todo
-from hunter.countries import apply_location, find_country
+from hunter.countries import apply_location, find_country, remote_setting
 from hunter.models import Company
 from hunter.output import HEADERS, SHEET_HEADERS, sheet_rows, write_csv, write_google_sheet
 from hunter.pipeline import Pipeline, best_email
@@ -78,13 +79,13 @@ class FakeLLM:
     def __init__(self):
         self.drafts = 0
 
-    def extract_startups(self, text, url, region):
+    def extract_startups(self, text, url, region, *where):
         return [
             {"name": "Robocrop", "website": "https://robocrop.io", "note": "farm robots"},
             {"name": "Munichtech", "website": "", "note": "?"},
         ]
 
-    def qualify(self, name, website, text, emails, region, profile):
+    def qualify(self, name, website, text, emails, region, profile, *where):
         good = name == "Robocrop"
         return {
             "is_young_startup": True, "in_region": True, "builds_software": True,
@@ -215,6 +216,124 @@ class LocationTests(unittest.TestCase):
         old = dict(CONFIG)
         apply_location(old)  # no city: old-style settings are left alone
         self.assertEqual(old["location_keywords"], CONFIG["location_keywords"])
+
+
+class SearchAreaTests(unittest.TestCase):
+    def test_whole_state(self):
+        cfg = {"country": "Germany", "search_area": "state", "state": "Sachsen",
+               "city": "Dresden", "nearby": ["Saxony", "Leipzig"]}
+        apply_location(cfg)
+        self.assertEqual(cfg["location_keywords"], ["Sachsen", "Dresden", "Saxony", "Leipzig"])
+        self.assertEqual(cfg["region"], "Sachsen, Germany")
+        self.assertIn("Startups in Sachsen Liste", cfg["search_queries"])
+        self.assertNotIn("Germany", cfg["location_keywords"])  # not the whole country
+
+    def test_whole_country(self):
+        cfg = {"country": "de", "search_area": "country", "city": "Dresden"}
+        apply_location(cfg)
+        self.assertEqual(cfg["region"], "Germany")
+        self.assertEqual(cfg["location_keywords"], ["Germany", "Deutschland"])  # never "de"
+        self.assertIn("Startups in Deutschland Liste", cfg["search_queries"])  # local name
+        self.assertIn("Germany startups list", cfg["search_queries"])          # English name
+
+    def test_invalid_area_settings(self):
+        with self.assertRaises(ValueError):
+            apply_location({"country": "Germany", "search_area": "state"})  # no state
+        with self.assertRaises(ValueError):
+            apply_location({"country": "Germany", "search_area": "planet", "city": "X"})
+        with self.assertRaises(ValueError):
+            apply_location({"country": "Germany"})  # city area needs a city
+
+    def test_remote_setting(self):
+        self.assertEqual(remote_setting(None), "no")
+        self.assertEqual(remote_setting(False), "no")   # YAML reads false/no as False
+        self.assertEqual(remote_setting(True), "also")
+        self.assertEqual(remote_setting("only"), "only")
+        with self.assertRaises(ValueError):
+            remote_setting("sometimes")
+        cfg = {"country": "Germany", "city": "Dresden", "remote": True}
+        notes = apply_location(cfg)
+        self.assertEqual(cfg["remote"], "also")
+        self.assertIn("remote-first startup Germany", cfg["search_queries"])
+        self.assertEqual(len(notes), 1)
+        plain = {"country": "Germany", "city": "Dresden"}
+        apply_location(plain)
+        self.assertEqual(plain["remote"], "no")
+        self.assertFalse(any("remote" in q for q in plain["search_queries"]))
+
+
+class RemoteTests(unittest.TestCase):
+    def make(self, remote, area="city"):
+        cfg = dict(CONFIG, remote=remote, search_area=area, country="Germany",
+                   country_keywords=["Germany", "Deutschland"])
+        return Pipeline(cfg, Store(":memory:"), FakeHttp(), fake_search, log=lambda *a: None)
+
+    def test_job_board_filter(self):
+        dresden = {"location": "Dresden", "remote": False}
+        berlin_remote = {"location": "Berlin", "remote": True}
+        berlin = {"location": "Berlin", "remote": False}
+        no, also, only = self.make("no"), self.make("also"), self.make("only")
+        self.assertEqual([no.job_matches(j) for j in (dresden, berlin_remote, berlin)],
+                         [True, False, False])
+        self.assertEqual([also.job_matches(j) for j in (dresden, berlin_remote, berlin)],
+                         [True, True, False])
+        self.assertEqual([only.job_matches(j) for j in (dresden, berlin_remote, berlin)],
+                         [False, True, False])
+        self.assertTrue(self.make("no", area="country").job_matches(berlin))
+
+    def test_remote_companies_elsewhere_in_the_country(self):
+        def check(remote, **a):
+            pipeline = self.make(remote)
+            c = Company(name="A", domain="a.de", website="https://a.de")
+            return pipeline.apply_assessment(c, assessment(**a)), c
+        elsewhere = dict(in_region=False, offers_remote=True)
+        self.assertFalse(check("no", **elsewhere)[0])
+        kept, company = check("also", **elsewhere)
+        self.assertTrue(kept)
+        self.assertEqual(company.remote, "yes")
+        self.assertFalse(check("also", in_region=False, offers_remote=False)[0])
+        self.assertFalse(check("only", in_region=True, offers_remote=False)[0])
+        self.assertTrue(check("only", **elsewhere)[0])
+        kept, company = check("no")  # in the area, nothing said about remote
+        self.assertTrue(kept)
+        self.assertEqual(company.remote, "not stated")
+
+    def test_website_only_needs_the_country_when_remote_is_wanted(self):
+        self.assertNotIn("germany", self.make("no").keywords)
+        self.assertIn("germany", self.make("also").keywords)
+
+
+class UpgradeTests(unittest.TestCase):
+    def test_old_database_gets_new_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "old.db")
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE companies (domain TEXT PRIMARY KEY, name TEXT, "
+                       "website TEXT, exported INTEGER DEFAULT 0)")
+            db.commit()
+            db.close()
+            store = Store(path)
+            store.add(Company(name="A", domain="a.de", website="w", remote="yes"))
+            self.assertEqual(store.get("a.de").remote, "yes")
+            store.db.close()
+
+    def test_old_csv_keeps_its_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.csv")
+            old_header = [h for h in HEADERS if h != "Remote"]
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerow(old_header)
+            write_csv(path, [Company(name="A", domain="a.de", website="https://a.de",
+                                     remote="yes")])
+            with open(path, encoding="utf-8") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows[1][old_header.index("Website")], "https://a.de")
+            self.assertNotIn("yes", rows[1])
+
+    def test_old_sheet_without_remote_column_is_fine(self):
+        header = [h for h in SHEET_HEADERS if h != "Remote"]
+        rows, missing = sheet_rows(header, [Company(name="A", domain="a.de", website="w")])
+        self.assertEqual(missing, [])
 
 
 class FakeResponse:
